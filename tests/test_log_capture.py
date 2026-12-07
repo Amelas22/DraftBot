@@ -76,6 +76,28 @@ async def test_capture_stores_data_and_stamps_without_publishing():
 
 
 @pytest.mark.asyncio
+async def test_capture_keys_first_picks_by_name_for_a_seatless_log():
+    """draftmancer.com's log of a /mutiny draft has no seatNum, and lists its
+    players in its own order. Each drafter's first picks must still be theirs."""
+    m = _manager()
+    log = _draft_data()
+    log["users"] = {"u2": {"userName": "Bob", "picks": []},
+                    "u1": {"userName": "Alice", "picks": []}}
+    ds = SimpleNamespace(session_id="sid", session_type="premade", cube="MyCube",
+                         sign_ups={"d1": "Alice", "d2": "Bob"},
+                         draft_data=None, pack_first_picks=None, logs_captured_at=None,
+                         unlock_at=None, data_received=False)
+    db_factory, _ = _mock_db_session(ds)
+    with patch("services.draft_end.db_session", db_factory), \
+         patch("services.draft_end.upload_draft_log", AsyncMock(return_value="team/x.json")), \
+         patch("services.draft_end.pack_first_picks",
+               MagicMock(side_effect=lambda _log, uid: {"1": uid})):
+        await m.capture_draft_log(log)
+
+    assert ds.pack_first_picks == {"d1": {"1": "u1"}, "d2": {"1": "u2"}}
+
+
+@pytest.mark.asyncio
 async def test_capture_is_idempotent():
     m = _manager()
     ds = SimpleNamespace(session_id="sid", sign_ups={}, draft_data=None,

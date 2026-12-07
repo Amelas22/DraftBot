@@ -28,7 +28,8 @@ from models.draft_session import DraftSession
 from models.match import MatchResult
 from services.card_lending_service import dispatch_lock, drop_uncollected
 from services.draft_deck_assignment import assign_drafted_decks, loan_source
-from services.draft_log_store import post_team_logs, supersedes
+from services.draft_log_store import (
+    map_discord_to_draftmancer, post_team_logs, sign_up_name, supersedes)
 from services.library_panel import loan_changed
 
 # When the public embed may publish, after the log is captured. Aligned with the
@@ -302,11 +303,10 @@ async def _capture_draft_log(session_id: str, log: DraftLog) -> bool:
             if object_key:
                 discord_user_pack_picks: dict[str, dict[str, str]] = {}
                 if draft_session.sign_ups:
-                    discord_ids = list(draft_session.sign_ups.keys())
-                    sorted_users = users_by_seat(log)
-                    for idx, (draft_user_id, _) in enumerate(sorted_users):
-                        if idx < len(discord_ids):
-                            discord_user_pack_picks[discord_ids[idx]] = pack_first_picks(log, draft_user_id)
+                    discord_user_pack_picks = {
+                        discord_id: pack_first_picks(log, draft_user_id)
+                        for discord_id, draft_user_id
+                        in drafters_of(log, draft_session.sign_ups).items()}
                 draft_session.pack_first_picks = discord_user_pack_picks
                 draft_session.logs_captured_at = datetime.now()
                 draft_session.unlock_at = draft_session.logs_captured_at + timedelta(
@@ -355,10 +355,26 @@ async def upload_draft_log(session_type: str | None, cube_id: str | None, log: D
 
 
 def users_by_seat(log: DraftLog) -> list[tuple[str, dict[str, Any]]]:
-    """The log's (Draftmancer user id, user) pairs in seat order -- the order
-    sign_ups is matched against, to tell which drafter is which Discord user."""
+    """The log's (Draftmancer user id, user) pairs in seat order. A log with
+    no seat numbers keeps its own listing order, which says nothing about who
+    is who -- see drafters_of."""
     users: dict[str, dict[str, Any]] = log["users"]
     return sorted(users.items(), key=_seat_of)
+
+
+def drafters_of(log: DraftLog, sign_ups: dict[str, Any]) -> dict[str, str]:
+    """Discord id -> Draftmancer user id, for first picks and the Draft Log embed.
+
+    A log with seat numbers lines its users up, in seat order, against the
+    sign-ups. One without them -- draftmancer.com's log of a draft the players
+    ran themselves -- has no seat order, so it is matched by name through
+    map_discord_to_draftmancer, which maps nobody rather than guess.
+    """
+    users: dict[str, dict[str, Any]] = log["users"]
+    if any("seatNum" not in user for user in users.values()):
+        return map_discord_to_draftmancer(log, sign_ups)
+    return {discord_id: user_id
+            for discord_id, (user_id, _) in zip(sign_ups, users_by_seat(log))}
 
 
 def _seat_of(item: tuple[str, dict[str, Any]]) -> int:
@@ -604,26 +620,16 @@ async def build_draft_log_embed(session_id: str, draft_data: DraftLog,
                     inline=False,
                 )
 
-            # Get list of sign_ups keys (Discord user IDs) and values (display names or dictionaries)
-            sign_up_discord_ids = list(sign_ups.keys())
-            sign_up_display_names = list(sign_ups.values())
-
-            # Create mapping of user index to Discord display name and ID
-            # First sort users by seat number
             sorted_users = users_by_seat(draft_data)
-
-            # Now map Discord display names and IDs to sorted users
             discord_name_by_user_id: dict[str, str] = {}
             discord_id_by_user_id: dict[str, str] = {}
-            for idx, (user_id, _) in enumerate(sorted_users):
-                if idx < len(sign_up_discord_ids):
-                    discord_id_by_user_id[user_id] = sign_up_discord_ids[idx]
-
-                    if isinstance(sign_up_display_names[idx], str):
-                        discord_name_by_user_id[user_id] = sign_up_display_names[idx]
-                    elif isinstance(sign_up_display_names[idx], dict) and 'name' in sign_up_display_names[idx]:
-                        # Handle dictionary format
-                        discord_name_by_user_id[user_id] = sign_up_display_names[idx]['name']
+            for discord_id, user_id in drafters_of(draft_data, sign_ups).items():
+                discord_id_by_user_id[user_id] = discord_id
+                name = sign_up_name(sign_ups[discord_id])
+                if isinstance(name, str):
+                    discord_name_by_user_id[user_id] = name
+            team_a = {str(p) for p in (draft_session.team_a or [])} if draft_session else set()
+            team_b = {str(p) for p in (draft_session.team_b or [])} if draft_session else set()
 
             # Dictionary to store MagicProTools links for each Discord ID
             magicprotools_links: dict[str, dict[str, str]] = {}
@@ -636,12 +642,18 @@ async def build_draft_log_embed(session_id: str, draft_data: DraftLog,
                 discord_name = discord_name_by_user_id.get(user_id)
                 discord_id = discord_id_by_user_id.get(user_id)
 
-                # Add team color emoji based on player position. Seating
-                # alternates, so an even seat is on the same side as team_a --
-                # the emoji comes from the same constants every Discord surface
+                # Team colour from the drafter's own team where the mapping
+                # knows who they are. Otherwise from position: seating
+                # alternates, so an even seat is on the same side as team_a.
+                # The emoji comes from the same constants every Discord surface
                 # uses, so the Draftmancer seat list and the teams embed cannot
                 # disagree about which colour a side is.
-                team_emoji = RED.emoji if idx % 2 == 0 else BLUE.emoji
+                if discord_id in team_a:
+                    team_emoji = RED.emoji
+                elif discord_id in team_b:
+                    team_emoji = BLUE.emoji
+                else:
+                    team_emoji = RED.emoji if idx % 2 == 0 else BLUE.emoji
 
                 # Get win-loss record if available
                 record_str = ""

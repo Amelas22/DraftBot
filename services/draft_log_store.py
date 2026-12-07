@@ -121,15 +121,20 @@ def supersedes(new_log: Any, old_log: Any) -> bool:
 
 
 def map_discord_to_draftmancer(draft_data: dict, sign_ups: dict) -> dict[str, str]:
-    """Map Discord user ids -> Draftmancer user ids by seat order, mirroring the
-    mapping capture_draft_log uses for pack_first_picks (sign-up insertion order
-    lined up against users sorted by seatNum).
+    """Map Discord user ids -> Draftmancer user ids: sign-up insertion order
+    lined up against users sorted by seatNum.
 
     Bot users (isBot truthy) are excluded before alignment, since they never
     correspond to a Discord sign-up and would otherwise shift the mapping. If
     the remaining player count doesn't match the sign-up count, we can't trust
     a positional alignment - return {} rather than risk posting one player's
-    pool to a different player's private channel."""
+    pool to a different player's private channel.
+
+    A log with no seat numbers -- what draftmancer.com publishes for a draft
+    the players ran themselves after /mutiny -- has no seat order to line up
+    against: every player would sort as 999, leaving the log's own listing
+    order, which is not the sign-up order. Such a log is matched by name
+    instead, and only when the names pair up one-to-one exactly."""
     discord_ids = list((sign_ups or {}).keys())
     real_users = [
         item for item in (draft_data.get("users") or {}).items()
@@ -142,11 +147,34 @@ def map_discord_to_draftmancer(draft_data: dict, sign_ups: dict) -> dict[str, st
             "refusing to guess an alignment, returning empty mapping"
         )
         return {}
-    sorted_users = sorted(real_users, key=lambda item: item[1].get("seatNum", 999))
-    mapping: dict[str, str] = {}
-    for idx, (dm_user_id, _) in enumerate(sorted_users):
-        mapping[discord_ids[idx]] = dm_user_id
-    return mapping
+    if any("seatNum" not in user for _, user in real_users):
+        return _map_by_name(real_users, sign_ups)
+    by_seat = sorted(real_users, key=lambda item: item[1]["seatNum"])
+    return {discord_id: dm_user_id
+            for discord_id, (dm_user_id, _) in zip(discord_ids, by_seat)}
+
+
+def sign_up_name(entry: Any) -> Any:
+    """A sign_ups entry's display name: usually the bare str, but some rows
+    store {"name": ...} instead. An entry with no name comes back as it is."""
+    if isinstance(entry, dict):
+        return entry.get("name", entry)
+    return entry
+
+
+def _map_by_name(real_users: list[tuple[str, dict[str, Any]]],
+                 sign_ups: dict[str, Any]) -> dict[str, str]:
+    """Discord id -> Draftmancer id by exact name, or {} unless every sign-up
+    name matches exactly one player and no two sign-ups share a name."""
+    by_name = {str(user.get("userName")): dm_id for dm_id, user in real_users}
+    names = {discord_id: str(sign_up_name(entry)) for discord_id, entry in sign_ups.items()}
+    if len(by_name) != len(real_users) or sorted(names.values()) != sorted(by_name):
+        logger.warning(
+            "map_discord_to_draftmancer: the log has no seat numbers and its names "
+            f"do not pair one-to-one with the sign-ups ({sorted(by_name)} vs "
+            f"{sorted(names.values())}); returning empty mapping")
+        return {}
+    return {discord_id: by_name[name] for discord_id, name in names.items()}
 
 
 def _find_team_channel(

@@ -16,7 +16,7 @@ from typing import Any
 
 from helpers import scryfall_oracle
 from helpers.team_names import team_labels
-from services.draft_log_store import map_discord_to_draftmancer
+from services.draft_log_store import map_discord_to_draftmancer, sign_up_name
 from services.draft_reconstruct import (
     card_fates, reconstruct, seat_pools, taken_in,
 )
@@ -29,18 +29,6 @@ def display_name(name: Any) -> str:
     """Seat name without Discord custom-emoji tokens, which render as raw text."""
     cleaned = re.sub(r"\s+", " ", EMOJI_TOKEN.sub("", str(name))).strip()
     return cleaned or str(name)
-
-
-def _sign_up_name(value: Any) -> Any:
-    """A sign_ups entry's display name.
-
-    Usually a bare str, but build_draft_log_embed (draft_end.py)
-    shows some rows store {"name": ...} instead -- match its handling so a dict
-    row doesn't render as its own str(dict) here.
-    """
-    if isinstance(value, dict):
-        return value.get("name", value)
-    return value
 
 
 def _seat_names(draft_session: Any, draft_data: dict[str, Any]) -> dict[str, str]:
@@ -68,7 +56,7 @@ def _seat_names(draft_session: Any, draft_data: dict[str, Any]) -> dict[str, str
         for discord_id in members:
             seat = (users.get(by_discord.get(discord_id) or "") or {}).get("userName")
             if not seat and discord_id in sign_ups:
-                seat = _sign_up_name(sign_ups[discord_id])
+                seat = sign_up_name(sign_ups[discord_id])
             if seat:
                 teams[display_name(seat)] = side
     return teams

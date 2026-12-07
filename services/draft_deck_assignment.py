@@ -13,8 +13,9 @@ deck has nothing to do with whether a room existed, and hanging one off the
 other would lose a loan to a missing channel.
 
 The mapping is the part that has to be right. Sign-ups line up against
-Draftmancer seats POSITIONALLY, and `map_discord_to_draftmancer` returns an
-empty mapping rather than guess when the counts disagree. Getting it wrong here
+Draftmancer seats POSITIONALLY -- or by exact name, for a log that carries no
+seat numbers -- and `map_discord_to_draftmancer` returns an empty mapping
+rather than guess when the counts or the names disagree. Getting it wrong here
 does not mis-post a message: it hands somebody another player's forty-five
 cards and takes collateral off them for it. So an empty mapping assigns nobody
 anything -- not the subset that could be lined up.

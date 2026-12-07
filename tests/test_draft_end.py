@@ -340,3 +340,23 @@ async def test_a_cancelled_build_gives_the_claim_back(test_db):
         with pytest.raises(asyncio.CancelledError):
             await task
     assert (await _row()).rooms_created_at is None
+
+
+@pytest.mark.asyncio
+async def test_embed_names_and_colours_a_seatless_log_by_who_drafted(test_db):
+    """draftmancer.com's log of a draft the players ran themselves has no
+    seatNum and lists them in its own order. Each row must still carry its own
+    drafter's Discord name, team colour and link."""
+    log = {**LOG, "users": {"u2": {"userName": "Bob", "picks": []},
+                            "u1": {"userName": "Alice", "picks": []}}}
+    await seed_session(session_id=SID, guild="1", stype="random", stage="teams",
+                       sign_ups={"d1": "Alice", "d2": "Bob"}, teams=(["d1"], ["d2"]))
+
+    with patch.object(draft_end.MagicProtoolsHelper, "submit_to_api",
+                      AsyncMock(side_effect=lambda uid, _log: f"https://mpt/{uid}")):
+        embed = await draft_end.build_draft_log_embed(SID, log)
+
+    assert [f.name for f in embed.fields] == ["🔵 Bob - Bob ", "🔴 Alice - Alice "]
+    assert (await _row()).magicprotools_links == {
+        "d1": {"name": "Alice", "link": "https://mpt/u1"},
+        "d2": {"name": "Bob", "link": "https://mpt/u2"}}

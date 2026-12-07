@@ -89,6 +89,38 @@ def test_map_discord_to_draftmancer_returns_empty_on_count_mismatch():
     assert mapping == {}
 
 
+def _seatless_log(*names):
+    """A log as draftmancer.com publishes it after /mutiny: no seatNum at all,
+    users in whatever order the room listed them."""
+    return {
+        "carddata": {},
+        "users": {f"dm_{n.lower()}": {"userName": n, "cards": []} for n in names},
+    }
+
+
+def test_map_discord_to_draftmancer_matches_a_seatless_log_by_name():
+    # Listed Carol, Alice, Bob; signed up Alice, Bob, Carol. Lined up by
+    # position, every drafter would get somebody else's pool.
+    log = _seatless_log("Carol", "Alice", "Bob")
+    sign_ups = {"disc_a": "Alice", "disc_b": "Bob", "disc_c": "Carol"}
+    assert map_discord_to_draftmancer(log, sign_ups) == {
+        "disc_a": "dm_alice", "disc_b": "dm_bob", "disc_c": "dm_carol"}
+
+
+def test_map_discord_to_draftmancer_refuses_a_seatless_log_whose_names_differ():
+    log = _seatless_log("Carol", "Alice", "Robert")
+    sign_ups = {"disc_a": "Alice", "disc_b": "Bob", "disc_c": "Carol"}
+    assert map_discord_to_draftmancer(log, sign_ups) == {}
+
+
+def test_map_discord_to_draftmancer_refuses_a_seatless_log_with_shared_names():
+    log = {"carddata": {}, "users": {
+        "dm_1": {"userName": "Alice", "cards": []},
+        "dm_2": {"userName": "Alice", "cards": []}}}
+    sign_ups = {"disc_a": "Alice", "disc_b": "Alice"}
+    assert map_discord_to_draftmancer(log, sign_ups) == {}
+
+
 def _collision_log():
     """Two players whose display names sanitise to the same filename: 'Bob!'
     and 'Bob?' both strip down to 'Bob'."""
