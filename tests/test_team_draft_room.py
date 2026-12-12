@@ -1,4 +1,5 @@
 """A team draft's thread: opening it, its control message and the one-shot Start draft."""
+import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -270,17 +271,31 @@ async def test_a_refused_start_links_the_lobby_of_the_draft_that_won(test_db):
     assert "https://discord.com/channels/1/60/61" in interaction.response.send_message.await_args.args[0]
 
 
+def _claimed_draft_row(session_id, message_id):
+    return DraftSession(session_id=session_id, guild_id="1", draft_channel_id="60",
+                        message_id=message_id, session_type="premade")
+
+
 @pytest.mark.asyncio
-async def test_a_failed_draft_creation_frees_the_matchup(test_db):
+@pytest.mark.parametrize("failure", [RuntimeError("draftmancer down"), asyncio.CancelledError()])
+async def test_a_draft_that_fails_before_its_board_is_up_frees_the_matchup(test_db, failure):
+    """A cancel counts too: it is not an Exception, but the draft is reset all the same."""
     from sessions.premade_session import PremadeSession
 
     team_draft_id = await seed_team_draft(thread_id="900", control_message_id="777")
     interaction = make_interaction(make_guild())
 
-    with patch("sessions.base_session.BaseSession.create_draft_session",
-               AsyncMock(side_effect=RuntimeError("draftmancer down"))), \
+    async def saved_then_fails(_self, _interaction, _bot):
+        async with db_session() as session:
+            row = _claimed_draft_row("s-1", None)
+            session.add(row)
+            await session.flush()
+            _self._saved_draft_id = row.id
+        raise failure
+
+    with patch("sessions.base_session.BaseSession._post_board", saved_then_fails), \
          patch("team_draft_view.refresh_team_draft_control", AsyncMock()) as refresh:
-        with pytest.raises(RuntimeError):
+        with pytest.raises(type(failure)):
             await PremadeSession(_details("s-1", team_draft_id)).create_draft_session(
                 interaction, MagicMock())
 
@@ -289,21 +304,18 @@ async def test_a_failed_draft_creation_frees_the_matchup(test_db):
 
 
 @pytest.mark.asyncio
-async def test_a_draft_that_fails_after_it_was_saved_keeps_the_matchup(test_db):
+async def test_a_draft_whose_board_was_recorded_before_it_failed_keeps_the_matchup(test_db):
     from sessions.premade_session import PremadeSession
 
     team_draft_id = await seed_team_draft(thread_id="900", control_message_id="777")
     interaction = make_interaction(make_guild())
 
-    async def saved_then_fails(_self, _interaction, _bot):
-        # The base create commits the row and posts the lobby, then a later
-        # step (message info, sticky) raises.
+    async def recorded_then_fails(_self, _interaction, _bot):
         async with db_session() as session:
-            session.add(DraftSession(session_id="s-1", guild_id="1", draft_channel_id="60",
-                                     message_id="61", session_type="premade"))
-        raise RuntimeError("sticky failed")
+            session.add(_claimed_draft_row("s-1", "61"))
+        raise RuntimeError("lost the answer after recording it")
 
-    with patch("sessions.base_session.BaseSession.create_draft_session", saved_then_fails), \
+    with patch("sessions.base_session.BaseSession._post_board", recorded_then_fails), \
          patch("team_draft_view.refresh_team_draft_control", AsyncMock()):
         with pytest.raises(RuntimeError):
             await PremadeSession(_details("s-1", team_draft_id)).create_draft_session(

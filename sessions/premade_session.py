@@ -122,7 +122,7 @@ class PremadeSession(BaseSession):
 
         from database.db_session import db_session
         from helpers.matchup import SETTING_UP, launch_block
-        from services.team_draft import claim_draft, release_draft
+        from services.team_draft import claim_draft
         import team_draft_view
 
         session_id = self.session_details.session_id
@@ -139,30 +139,9 @@ class PremadeSession(BaseSession):
                       or launch_block(SETTING_UP, None))
             await interaction.response.send_message(reason, ephemeral=True)
             return
-        try:
-            await super().create_draft_session(interaction, bot)
-        except Exception:
-            # Free the matchup only if no draft row was saved. The base create
-            # commits the row and posts the lobby before steps that can still
-            # raise; freeing then would let a second draft start beside a live one.
-            try:
-                from sqlalchemy import select
-
-                from models.draft_session import DraftSession
-                async with db_session() as session:
-                    saved = (await session.execute(
-                        select(DraftSession.id).where(DraftSession.session_id == session_id)
-                    )).first() is not None
-                    if not saved:
-                        await release_draft(session, team_draft_id, session_id)
-                if saved:
-                    logger.error(
-                        f"Draft {session_id} for team draft {team_draft_id} failed after "
-                        "it was saved; keeping the matchup claimed")
-            except Exception:
-                logger.exception(
-                    f"Could not free team draft {team_draft_id} after its draft failed")
-            raise
+        # A creation that fails before its board is up frees the matchup with
+        # the rest of its reset (BaseSession._reset).
+        await super().create_draft_session(interaction, bot)
         try:
             await team_draft_view.refresh_team_draft_control(interaction.client, team_draft_id)
         except Exception as e:
