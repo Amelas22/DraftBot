@@ -96,7 +96,7 @@ class HistoryCog(commands.Cog):
     @discord.slash_command(name="history", description="View your draft history")
     async def history(self, ctx):
         """Display draft history for the user."""
-        await ctx.defer()  # Defer reply since this might take a while
+        await ctx.defer(ephemeral=True)  # Defer reply since this might take a while
         
         user_id = str(ctx.author.id)
         guild_id = str(ctx.guild.id)
