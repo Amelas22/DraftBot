@@ -44,7 +44,8 @@ def test_as_messageable_narrows_and_rejects():
         as_messageable(None)
 
 
-def test_ui_button_attribute_is_the_button_item():
+@pytest.mark.asyncio
+async def test_ui_button_attribute_is_the_button_item():
     """The whole point of ui_button: after View init, the decorated attribute
     IS the Button item, so attribute access needs no casts."""
     import discord
@@ -56,15 +57,10 @@ def test_ui_button_attribute_is_the_button_item():
         async def go_button(self, button, interaction):
             pass
 
-    import asyncio
-
-    async def check():
-        v = _V(timeout=1)
-        assert isinstance(v.go_button, discord.ui.Button)
-        v.go_button.disabled = True          # typed attribute access, no cast
-        assert v.go_button.custom_id == "x"
-
-    asyncio.run(check())
+    v = _V(timeout=1)
+    assert isinstance(v.go_button, discord.ui.Button)
+    v.go_button.disabled = True          # typed attribute access, no cast
+    assert v.go_button.custom_id == "x"
 
 
 # --- send_then_mention -------------------------------------------------------
