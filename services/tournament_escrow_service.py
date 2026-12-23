@@ -140,6 +140,16 @@ PAYOUT_STRUCTURES = {
     # two semifinal losers alike, the four quarterfinal losers alike. On a
     # 6,000-tix pool: 1,800 / 1,200 / 750 / 750 / 375 x4.
     "top8": [24, 16, 10, 10, 5, 5, 5, 5],
+    # A top-8 bracket plus the teams that finished swiss on the last paying
+    # record and missed the cut. They hold the places straight after the
+    # bracket, so paying them is only a matter of a longer list -- but how many
+    # there are is only known once swiss is over, hence one preset per count. Picking
+    # the wrong one pays a team that did not earn it, or skips one that did.
+    # On an 8,700-tix pool every bubble team gets 300:
+    #   4 of them: 2,280 / 1,500 / 900 / 900 / 480 x4
+    #   5 of them: 2,160 / 1,440 / 900 / 900 / 450 x4
+    "top8_bubble4": [38, 25, 15, 15, 8, 8, 8, 8] + [5] * 4,
+    "top8_bubble5": [72, 48, 30, 30, 15, 15, 15, 15] + [10] * 5,
 }
 
 # top25pct — the league-page structure — pays 25% of the field (rounded down,
@@ -163,6 +173,10 @@ def describe_structure(name: str) -> str:
         return name
     if name == "winner_take_all":
         return "winner-take-all"
+    if name.startswith("top8_bubble"):
+        bracket, bubble = ratios[:8], ratios[8:]
+        return (f"top 8 + {len(bubble)} bubble teams "
+                f"({'/'.join(str(r) for r in bracket)}, bubble {bubble[0]} shares each)")
     return f"top {len(ratios)} ({'/'.join(str(r) for r in ratios)})"
 
 
