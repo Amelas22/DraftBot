@@ -136,3 +136,29 @@ class TestTop8:
 
     def test_describes_its_tiers(self):
         assert describe_structure("top8") == "top 8 (24/16/10/10/5/5/5/5)"
+
+
+class TestTop8WithBubble:
+    """Lotus Open Season 2: the top 8, then 300 tix for each team that finished
+    the swiss rounds on the last paying record and missed the cut."""
+
+    def test_four_bubble_teams_on_the_season_two_pool(self):
+        allocs = compute_allocations(8700, "top8_bubble4", ranked(40))
+        assert [a[3] for a in allocs] == [
+            2280, 1500, 900, 900, 480, 480, 480, 480, 300, 300, 300, 300]
+
+    def test_five_bubble_teams_on_the_season_two_pool(self):
+        allocs = compute_allocations(8700, "top8_bubble5", ranked(40))
+        assert [a[3] for a in allocs] == [
+            2160, 1440, 900, 900, 450, 450, 450, 450, 300, 300, 300, 300, 300]
+
+    def test_the_bubble_is_the_teams_ranked_straight_after_the_bracket(self):
+        allocs = compute_allocations(8700, "top8_bubble4", ranked(40))
+        assert [(place, team) for place, _, team, _ in allocs[8:]] == [
+            (9, "Team9"), (10, "Team10"), (11, "Team11"), (12, "Team12")]
+
+    def test_describes_the_bubble_apart_from_the_bracket(self):
+        assert describe_structure("top8_bubble4") == (
+            "top 8 + 4 bubble teams (38/25/15/15/8/8/8/8, bubble 5 shares each)")
+        assert describe_structure("top8_bubble5") == (
+            "top 8 + 5 bubble teams (72/48/30/30/15/15/15/15, bubble 10 shares each)")
