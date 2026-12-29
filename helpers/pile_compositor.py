@@ -5,10 +5,11 @@ bucket as an overlapping vertical stack: every card but the bottom one is
 offset down by a name-bar height so its name/mana cost shows, and the bottom
 card shows full art. The composed image stacks the main deck block, a
 labeled SIDEBOARD divider, and the sideboard block vertically. Fetches art
-via the shared retry-aware fetcher and is all-or-nothing (any unfetchable
-card -> None)."""
+via the shared retry-aware fetcher. All-or-nothing by default (any unfetchable
+card -> None); a caller may allow some cards to be drawn as named blanks."""
 
 import asyncio
+import textwrap
 import time
 from io import BytesIO
 from typing import List, Optional, Tuple
@@ -65,7 +66,10 @@ class PileImageBuilder:
         self.name_bar = max(1, int(card_height * name_bar_ratio))
         self.border = border
 
-    async def build(self, main_ids: List[str], side_ids: List[str], carddata: dict) -> Optional[BytesIO]:
+    async def build(self, main_ids: List[str], side_ids: List[str], carddata: dict,
+                    *, max_blank: float = 0.0) -> Optional[BytesIO]:
+        """The pile image, or None. `max_blank` is the share of the cards that may
+        be drawn as blanks bearing their name when their art cannot be fetched."""
         main_cols = bucket_cards(main_ids, carddata)
         side_cols = bucket_cards(side_ids, carddata)
         if not main_cols and not side_cols:
@@ -89,12 +93,17 @@ class PileImageBuilder:
                 return_exceptions=True,
             )
 
-        images = {}
-        for cid, img in zip(unique_ids, results):
-            if isinstance(img, Exception) or img is None:
-                logger.error(f"[pile] card {cid} unfetchable; aborting (all-or-nothing)")
-                return None
-            images[cid] = img
+        images = {cid: img for cid, img in zip(unique_ids, results) if isinstance(img, Image.Image)}
+
+        drawn = [*main_ids, *side_ids]
+        blanks = [cid for cid in drawn if cid not in images]
+        if len(blanks) > max_blank * len(drawn):
+            logger.error(f"[pile] {len(blanks)} of {len(drawn)} cards unfetchable; no image")
+            return None
+        for cid in set(blanks):
+            name = (carddata.get(cid) or {}).get("name") or "Unknown card"
+            logger.warning(f"[pile] no art for {name} ({cid}); drawing it blank")
+            images[cid] = self._blank_card(name)
 
         try:
             return await asyncio.to_thread(self._render_deck, main_cols, side_cols, images)
@@ -125,6 +134,21 @@ class PileImageBuilder:
                 canvas.paste(img, (x, y))
 
         return canvas
+
+    def _blank_card(self, name: str) -> Image.Image:
+        """A stand-in for a card with no art. The name takes at most two lines at
+        the top: only the name bar shows when another card is stacked over this one."""
+        card = Image.new("RGB", (self.card_width, self.card_height), (60, 60, 60))
+        draw = ImageDraw.Draw(card)
+        draw.rectangle((0, 0, self.card_width - 1, self.card_height - 1), outline=(150, 150, 150))
+        font, margin = ImageFont.load_default(size=12), 8
+        lines: List[str] = []
+        for chars in range(26, 5, -1):
+            lines = textwrap.wrap(name, chars, max_lines=2, placeholder="...")
+            if all(draw.textlength(line, font=font) <= self.card_width - 2 * margin for line in lines):
+                break
+        draw.text((margin, 5), "\n".join(lines), fill=(240, 240, 240), font=font, spacing=2)
+        return card
 
     def _divider(self, width: int, text: str) -> Image.Image:
         """A labeled divider strip separating the main deck from the sideboard."""

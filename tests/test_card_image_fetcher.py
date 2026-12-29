@@ -214,11 +214,13 @@ def test_dfc_face_language_keyed_uris_used():
 # ---- Scryfall API throttle -----------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def _reset_scryfall_throttle():
+def _reset_fetcher_state():
     import helpers.card_image_fetcher as cif
     cif._scryfall_next_slot = 0.0
+    cif._host_down_until.clear()
     yield
     cif._scryfall_next_slot = 0.0
+    cif._host_down_until.clear()
 
 
 @pytest.mark.asyncio
@@ -251,3 +253,171 @@ async def test_api_rung_goes_through_throttle():
         img = await fetch_card_image(session, "cid1", CARDDATA)
     assert img is not None
     assert thr.await_count == 2                 # by-id attempt + by-name attempt
+
+
+# ---- mirror and down-host memory -----------------------------------------------------
+
+UUID = "748e6a61-9c1f-4225-9f04-e54002f63ac3"
+OTHER = "f49006f2-a097-417d-8eb0-b8016ff2e0d5"
+CDN = f"https://cards.scryfall.io/border_crop/front/7/4/{UUID}.jpg?1783919156"
+CDN_OTHER = f"https://cards.scryfall.io/border_crop/front/f/4/{OTHER}.jpg"
+MIRROR = f"https://cards.greggg230.com/img/{UUID}.webp"
+MIRROR_OTHER = f"https://cards.greggg230.com/img/{OTHER}.webp"
+MIRRORED_CARDDATA = {
+    UUID: {"name": "Ponder", "image_uris": {"en": CDN}},
+    OTHER: {"name": "Fury", "image_uris": {"en": CDN_OTHER}},
+}
+
+
+class _HostSession:
+    """Answers by host: an exception to raise, or a status. Records requests."""
+
+    def __init__(self, cdn, mirror, api=404):
+        self.by_host = {"cards.scryfall.io": cdn, "cards.greggg230.com": mirror,
+                        "api.scryfall.com": api}
+        self.requested = []
+        self.timeouts = []
+
+    def get(self, url, **kwargs):
+        self.requested.append(url)
+        self.timeouts.append(kwargs["timeout"].total)
+        answer = self.by_host[url.split("/")[2]]
+        if isinstance(answer, Exception):
+            raise answer
+        return _FakeResp(answer, _png_bytes() if answer == 200 else b"")
+
+
+def test_mirror_follows_the_captured_picture_and_precedes_the_api():
+    ladder = build_image_url_ladder(UUID, MIRRORED_CARDDATA)
+    assert ladder[:2] == [CDN, MIRROR]
+    assert all("api.scryfall.com" in url for url in ladder[2:])
+
+
+def test_mirror_serves_the_back_face_when_that_is_the_captured_one():
+    back = CDN.replace("/front/", "/back/")
+    ladder = build_image_url_ladder(UUID, {UUID: {"image_uris": {"en": back}}})
+    assert ladder[1] == MIRROR.replace(".webp", "-back.webp")
+
+
+def test_custom_card_pictures_are_never_mirrored():
+    carddata = {"my-card": {"name": "Mine", "image_uris": {"en": "https://example.com/a.png"}}}
+    assert not any("greggg230" in u for u in build_image_url_ladder("my-card", carddata))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [
+    aiohttp.ClientConnectionError("refused"), TimeoutError(),
+])
+async def test_unreachable_scryfall_is_tried_once_then_skipped_for_later_cards(failure):
+    session = _HostSession(cdn=failure, mirror=200)
+    assert await fetch_card_image(session, UUID, MIRRORED_CARDDATA) is not None
+    assert await fetch_card_image(session, OTHER, MIRRORED_CARDDATA) is not None
+    assert session.requested == [CDN, MIRROR, MIRROR_OTHER]
+
+
+@pytest.mark.asyncio
+async def test_scryfall_gets_a_short_timeout():
+    session = _HostSession(cdn=200, mirror=200)
+    await fetch_card_image(session, UUID, MIRRORED_CARDDATA, timeout=10)
+    assert session.timeouts == [4]
+
+
+class _BrokenBody(_FakeResp):
+    async def read(self):
+        raise aiohttp.ClientPayloadError("cut short")
+
+
+@pytest.mark.asyncio
+async def test_a_broken_download_does_not_mark_an_answering_host_down():
+    session = _FakeSession({CDN: [_BrokenBody(200)], MIRROR: [_FakeResp(200, _png_bytes())],
+                            CDN_OTHER: [_FakeResp(200, _png_bytes())]})
+    with patch("helpers.card_image_fetcher.asyncio.sleep", new=AsyncMock()):
+        assert await fetch_card_image(session, UUID, MIRRORED_CARDDATA) is not None
+    await fetch_card_image(session, OTHER, MIRRORED_CARDDATA)
+    assert session.requested[-1] == CDN_OTHER
+
+
+@pytest.mark.asyncio
+async def test_a_host_that_answers_is_no_longer_down():
+    # One slow card among ten in flight must not cost the rest their host.
+    import helpers.card_image_fetcher as cif
+
+    class _MarkedMidFlight(_FakeResp):
+        async def read(self):
+            cif._mark_down("cards.scryfall.io")
+            return self._body
+
+    session = _FakeSession({CDN: [_MarkedMidFlight(200, _png_bytes())]})
+    await fetch_card_image(session, UUID, MIRRORED_CARDDATA)
+    assert not cif._is_down("cards.scryfall.io")
+
+
+@pytest.mark.asyncio
+async def test_api_that_gives_no_answer_is_not_asked_again():
+    # What a redirect to the dead image host looks like from here.
+    session = _HostSession(cdn=404, mirror=404, api=TimeoutError())
+    await fetch_card_image(session, UUID, MIRRORED_CARDDATA)
+    await fetch_card_image(session, OTHER, MIRRORED_CARDDATA)
+    assert sum("api.scryfall.com" in u for u in session.requested) == 1
+
+
+@pytest.mark.asyncio
+async def test_api_wait_ends_without_a_request_if_the_host_went_down_meanwhile():
+    import helpers.card_image_fetcher as cif
+    session = _HostSession(cdn=404, mirror=404, api=200)
+
+    async def goes_down():
+        cif._mark_down("cards.scryfall.io")
+
+    with patch("helpers.card_image_fetcher._throttle_scryfall", new=goes_down):
+        assert await fetch_card_image(session, UUID, MIRRORED_CARDDATA) is None
+    assert session.requested == [CDN, MIRROR]
+
+
+@pytest.mark.asyncio
+async def test_scryfall_answering_5xx_throughout_counts_as_down():
+    session = _HostSession(cdn=503, mirror=200)
+    with patch("helpers.card_image_fetcher.asyncio.sleep", new=AsyncMock()):
+        await fetch_card_image(session, UUID, MIRRORED_CARDDATA)
+    await fetch_card_image(session, OTHER, MIRRORED_CARDDATA)
+    assert CDN_OTHER not in session.requested
+
+
+@pytest.mark.asyncio
+async def test_a_missing_picture_does_not_mark_the_host_down():
+    session = _HostSession(cdn=404, mirror=200)
+    await fetch_card_image(session, UUID, MIRRORED_CARDDATA)
+    await fetch_card_image(session, OTHER, MIRRORED_CARDDATA)
+    assert CDN_OTHER in session.requested
+
+
+@pytest.mark.asyncio
+async def test_a_card_the_mirror_lacks_does_not_mark_the_mirror_down():
+    session = _HostSession(cdn=aiohttp.ClientConnectionError(), mirror=502)
+    assert await fetch_card_image(session, UUID, MIRRORED_CARDDATA) is None
+    assert session.requested.count(MIRROR) == 1       # it will not have it next time either
+    session.by_host["cards.greggg230.com"] = 200
+    assert await fetch_card_image(session, OTHER, MIRRORED_CARDDATA) is not None
+    # The API redirects to the dead image host, so it is not asked either.
+    assert not any("api.scryfall.com" in u for u in session.requested)
+
+
+@pytest.mark.asyncio
+async def test_scryfall_is_tried_again_once_the_memory_expires():
+    import helpers.card_image_fetcher as cif
+    session = _HostSession(cdn=aiohttp.ClientConnectionError(), mirror=200)
+    await fetch_card_image(session, UUID, MIRRORED_CARDDATA)
+    cif._host_down_until["cards.scryfall.io"] = time.monotonic() - 1
+    session.by_host["cards.scryfall.io"] = 200
+    await fetch_card_image(session, OTHER, MIRRORED_CARDDATA)
+    assert session.requested[-1] == CDN_OTHER
+
+
+@pytest.mark.asyncio
+async def test_with_both_hosts_unreachable_later_cards_ask_nobody():
+    session = _HostSession(cdn=aiohttp.ClientConnectionError(),
+                           mirror=aiohttp.ClientConnectionError())
+    await fetch_card_image(session, UUID, MIRRORED_CARDDATA)
+    asked = len(session.requested)
+    assert await fetch_card_image(session, OTHER, MIRRORED_CARDDATA) is None
+    assert len(session.requested) == asked

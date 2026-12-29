@@ -192,6 +192,11 @@ _ThreadAttempt = namedtuple("_ThreadAttempt", "thread permanent")
 CHANNEL_HISTORY_SCAN_LIMIT = 200
 
 
+# How much of a pool picture may be cards drawn blank for want of art. The .txt
+# beside it is complete either way, so a few named blanks beat no picture.
+MAX_BLANK_SHARE = 0.5
+
+
 def _postable_members(
     member_discord_ids: list[str],
     mapping: dict[str, str],
@@ -292,11 +297,12 @@ async def _send_pool(destination, member: _PostableMember, draft_data: dict,
 
     # Best-effort mana-value pile image alongside the .txt. The .txt is the
     # deliverable and post_team_logs is reconciler-driven, so any image failure
-    # (Scryfall exhaustion -> build None, or an exception) is logged and
+    # (most art unfetchable -> build None, or an exception) is logged and
     # skipped — never blocking the post.
     try:
         main, side = _pile_for(draft_data, member.dm_user_id, show_deck=show_deck)
-        image = await PileImageBuilder().build(main, side, draft_data.get("carddata", {}))
+        image = await PileImageBuilder().build(
+            main, side, draft_data.get("carddata", {}), max_blank=MAX_BLANK_SHARE)
         if image:
             files.append(discord.File(io.BytesIO(image.getvalue()), filename=f"{member.safe}.jpg"))
     except Exception as e:
