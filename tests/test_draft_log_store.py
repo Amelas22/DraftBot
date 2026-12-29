@@ -1013,7 +1013,7 @@ async def test_open_pools_image_combines_main_and_sideboard_into_one_pile():
     chat = _FakeChannel("draft-chat", thread=thread, cid=555)
     seen = []
 
-    async def _spy(main_ids, side_ids, carddata):
+    async def _spy(main_ids, side_ids, carddata, **_options):
         seen.append((list(main_ids), list(side_ids)))
         return io.BytesIO(b"img")
 
@@ -1528,7 +1528,7 @@ async def test_a_scouting_thread_shows_the_pool_and_never_the_built_deck():
     bob = _named_thread("Bob", 3001)
     seen = []
 
-    async def _spy(main_ids, side_ids, _carddata):
+    async def _spy(main_ids, side_ids, _carddata, **_options):
         seen.append((list(main_ids), list(side_ids)))
         return io.BytesIO(b"img")
 
@@ -1556,7 +1556,7 @@ async def test_a_teams_own_thread_still_shows_the_built_deck():
     channel = _FakeChannel("red-team", thread=thread, cid=77)
     seen = []
 
-    async def _spy(main_ids, side_ids, _carddata):
+    async def _spy(main_ids, side_ids, _carddata, **_options):
         seen.append((list(main_ids), list(side_ids)))
         return io.BytesIO(b"img")
 

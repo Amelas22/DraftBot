@@ -2,7 +2,7 @@ from io import BytesIO
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops
 
 from helpers.pile_compositor import bucket_cards, PileImageBuilder
 
@@ -45,13 +45,53 @@ def test_bucketing_duplicate_card_ids_not_collapsed():
     assert cols["1"] == ["one", "one", "one"]
 
 
-@pytest.mark.asyncio
-async def test_build_none_when_any_card_unfetchable():
-    cd = _cd()
+def _all_but(*missing):
     async def fetch(session, card_id, carddata, **kw):
-        return None if card_id == "one" else Image.new("RGB", (244, 340), (1, 2, 3))
-    with patch("helpers.pile_compositor.fetch_card_image", new=AsyncMock(side_effect=fetch)):
-        out = await PileImageBuilder().build(["land", "one"], [], cd)
+        return None if card_id in missing else Image.new("RGB", (244, 340), (200, 0, 0))
+    return patch("helpers.pile_compositor.fetch_card_image", new=AsyncMock(side_effect=fetch))
+
+
+@pytest.mark.asyncio
+async def test_a_card_without_a_picture_is_drawn_blank_in_its_own_slot():
+    builder = PileImageBuilder()
+    with _all_but("one"):
+        out = await builder.build(["land", "one", "seven"], [], _cd(), max_blank=0.5)
+    img = Image.open(out).convert("RGB")
+    middle = lambda col: img.getpixel(
+        (builder.border + col * (builder.card_width + builder.border) + builder.card_width // 2,
+         builder.border + builder.card_height * 3 // 4))
+    assert middle(0)[0] > 150 and middle(2)[0] > 150   # real art either side
+    assert max(middle(1)) < 100                        # blank between them
+
+
+@pytest.mark.parametrize("name", [
+    "Forth Eorlingas!",
+    "Asmoranomardicadaistinaculdacar",
+    "WWWWWWWWWWWWWWWW MMMMMMMMMMMMMMMM WWWWWWWWWWWWWWWW",
+    "The Ultimate Nightmare of Wizards of the Coast Customer Service",
+])
+def test_blank_card_name_fits_where_a_stacked_card_stays_visible(name):
+    builder = PileImageBuilder()
+    card = builder._blank_card(name)
+    background = card.getpixel((2, 2))
+    inside = card.crop((1, 1, builder.card_width - 1, builder.card_height - 1))
+    ink = ImageChops.difference(inside, Image.new("RGB", inside.size, background)).getbbox()
+    assert ink is not None
+    left, _top, right, bottom = ink
+    assert left > 2 and right < inside.width - 2 and bottom < builder.name_bar
+
+
+@pytest.mark.asyncio
+async def test_no_blanks_unless_the_caller_allows_them():
+    with _all_but("one"):
+        out = await PileImageBuilder().build(["land", "one", "seven"], [], _cd())
+    assert out is None
+
+
+@pytest.mark.asyncio
+async def test_too_many_blanks_counts_cards_drawn_not_distinct_ones():
+    with _all_but("one"):
+        out = await PileImageBuilder().build(["one", "one"], ["one", "seven"], _cd(), max_blank=0.5)
     assert out is None
 
 
@@ -126,16 +166,6 @@ async def test_build_renders_sideboard_taller_than_main_only():
     h_main = Image.open(BytesIO(main_only.getvalue())).size[1]
     h_side = Image.open(BytesIO(with_side.getvalue())).size[1]
     assert h_side > h_main            # sideboard section adds height
-
-
-@pytest.mark.asyncio
-async def test_build_none_when_a_sideboard_card_unfetchable():
-    cd = _cd()
-    async def fetch(session, card_id, carddata, **kw):
-        return None if card_id == "amv1" else Image.new("RGB", (244, 340), (1, 2, 3))
-    with patch("helpers.pile_compositor.fetch_card_image", new=AsyncMock(side_effect=fetch)):
-        out = await PileImageBuilder().build(["one"], ["amv1"], cd)
-    assert out is None                # all-or-nothing across main ∪ side
 
 
 @pytest.mark.asyncio
